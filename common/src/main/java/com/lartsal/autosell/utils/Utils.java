@@ -1,10 +1,9 @@
 package com.lartsal.autosell.utils;
 
 import com.lartsal.autosell.datastructures.Point3D;
-import net.minecraft.ResourceLocationException;
 import net.minecraft.core.particles.SimpleParticleType;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.resources.Identifier;
 
 import java.util.List;
 import java.util.Random;
@@ -76,11 +75,8 @@ public class Utils {
     }
 
     public static boolean isValidParticle(String particleName) {
-        try {
-            return BuiltInRegistries.PARTICLE_TYPE.containsKey(ResourceLocation.parse(particleName));
-        } catch (ResourceLocationException e) {
-            return false;
-        }
+        Identifier particleId = Identifier.tryParse(particleName);
+        return particleId != null && BuiltInRegistries.PARTICLE_TYPE.containsKey(particleId);
     }
 
     public static boolean isValidTradeEntry(String entry) {

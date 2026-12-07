@@ -3,6 +3,7 @@ package com.lartsal.autosell.platform.services;
 import com.lartsal.autosell.callbacks.INoArgumentsCallback;
 import com.lartsal.autosell.callbacks.IEntityInteractionCallback;
 import net.minecraft.client.KeyMapping;
+import net.minecraft.resources.Identifier;
 
 import java.nio.file.Path;
 
@@ -12,6 +13,26 @@ public interface IPlatformHelper {
     void registerClientStartCallback(INoArgumentsCallback callback);
 
     void registerKeyBinding(KeyMapping keyMapping);
+
+    /**
+     * Creates the key mapping category used by this mod.
+     * <p>
+     * Fabric registers categories through {@link KeyMapping.Category#register(Identifier)}, while NeoForge
+     * deprecated that method and expects categories to be registered via its key mapping event instead.
+     */
+    KeyMapping.Category createKeyCategory(Identifier id);
+
+    /**
+     * Registers a key mapping category with the loader, if the loader requires it.
+     */
+    void registerKeyCategory(KeyMapping.Category category);
+
+    /**
+     * Gets the key code currently bound to a key mapping.
+     *
+     * @return The bound key code, or a negative value if the key mapping is unbound.
+     */
+    int getBoundKeyCode(KeyMapping keyMapping);
 
     void registerEntityInteractionCallback(IEntityInteractionCallback callback);
 

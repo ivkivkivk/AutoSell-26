@@ -17,20 +17,19 @@ import net.minecraft.core.particles.SimpleParticleType;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ServerboundSelectTradePacket;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.resources.Identifier;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.npc.AbstractVillager;
+import net.minecraft.world.entity.npc.villager.AbstractVillager;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.inventory.ClickType;
+import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.MerchantMenu;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.trading.MerchantOffer;
 import net.minecraft.world.item.trading.MerchantOffers;
-import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -38,17 +37,19 @@ import java.util.regex.Matcher;
 
 public class AutoSellCore {
     // Keybindings
+    private static final KeyMapping.Category KEY_CATEGORY =
+            Services.PLATFORM.createKeyCategory(Identifier.fromNamespaceAndPath(Constants.MOD_ID, "main"));
     private static final KeyMapping MODE_SWITCH_KEY = new KeyMapping(
             "key.autosell.mode_switch",
-            InputConstants.Type.KEYSYM,
-            GLFW.GLFW_KEY_R,
-            "key.category.autosell.main"
+            InputConstants.Type.KEYBOARD,
+            InputConstants.KEY_R,
+            KEY_CATEGORY
     );
     private static final KeyMapping TOGGLE_HIGHLIGHTING_KEY = new KeyMapping(
             "key.autosell.toggle_highlighting",
-            InputConstants.Type.KEYSYM,
-            GLFW.GLFW_KEY_T,
-            "key.category.autosell.main"
+            InputConstants.Type.KEYBOARD,
+            InputConstants.KEY_T,
+            KEY_CATEGORY
     );
 
     // GUI interaction
@@ -81,11 +82,16 @@ public class AutoSellCore {
 
     private static Config config;
 
+    private static boolean modeSwitchKeyWasDown;
+    private static boolean highlightKeyWasDown;
+    private static MerchantScreen loggedMerchantScreen;
+
     public static void init() {
         Constants.LOGGER.info("{} loaded in the {} environment using {} loader", Constants.MOD_NAME, Services.PLATFORM.getEnvironmentName(), Services.PLATFORM.getPlatformName());
 
         registerConfigScreen();
         registerClientStartCallbacks();
+        Services.PLATFORM.registerKeyCategory(KEY_CATEGORY);
         registerKeyBindings();
         registerEntityInteractionCallbacks();
         registerTickEndCallbacks();
@@ -99,7 +105,7 @@ public class AutoSellCore {
         tradeProcessDelay = config.tradeProcessDelay;
         acceptablePriceMultiplier = config.acceptablePriceMultiplier;
 
-        highlightingParticles = (SimpleParticleType) BuiltInRegistries.PARTICLE_TYPE.getValue(ResourceLocation.parse(config.highlightingParticlesName));
+        highlightingParticles = (SimpleParticleType) BuiltInRegistries.PARTICLE_TYPE.getValue(Identifier.parse(config.highlightingParticlesName));
         particlesPerTick = config.particlesPerTick;
         yLevel = config.yLevel;
         particlesShape = config.particlesShape;
@@ -119,15 +125,15 @@ public class AutoSellCore {
                 throw new RuntimeException("VERY Unexpected invalid trade entry: \"" + tradeEntry + "\"");
             }
 
-            Item first = BuiltInRegistries.ITEM.getValue(ResourceLocation.fromNamespaceAndPath(
+            Item first = BuiltInRegistries.ITEM.getValue(Identifier.fromNamespaceAndPath(
                     matcher.group(1) == null ? "minecraft" : matcher.group(1),
                     matcher.group(2)
             ));
-            Item second = matcher.group(4) == null ? Items.AIR : BuiltInRegistries.ITEM.getValue(ResourceLocation.fromNamespaceAndPath(
+            Item second = matcher.group(4) == null ? Items.AIR : BuiltInRegistries.ITEM.getValue(Identifier.fromNamespaceAndPath(
                     matcher.group(3) == null ? "minecraft" : matcher.group(3),
                     matcher.group(4)
             ));
-            Item result = BuiltInRegistries.ITEM.getValue(ResourceLocation.fromNamespaceAndPath(
+            Item result = BuiltInRegistries.ITEM.getValue(Identifier.fromNamespaceAndPath(
                     matcher.group(5) == null ? "minecraft" : matcher.group(5),
                     matcher.group(6)
             ));
@@ -160,6 +166,7 @@ public class AutoSellCore {
 
     private static void initConfig() {
         applyConfig(ConfigSerializer.getConfig());
+        Constants.LOGGER.info("AutoSell config loaded (enabled={}, trades={})", enabled, trades.size());
     }
 
     private static InteractionResult handleEntityClick(Player player, Entity entity, InteractionHand hand) {
@@ -170,19 +177,31 @@ public class AutoSellCore {
     }
 
     private static void handleTick() {
+        Minecraft minecraft = Minecraft.getInstance();
+
+        if (minecraft.gui.screen() instanceof MerchantScreen openedScreen) {
+            MerchantMenu menu = (MerchantMenu) openedScreen.getMenu();
+            if (openedScreen != loggedMerchantScreen && !menu.getOffers().isEmpty()) {
+                loggedMerchantScreen = openedScreen;
+                Constants.LOGGER.info("AutoSell: merchant offers received (enabled={}, mode={}, offers={}, firstValidOffer={})",
+                        enabled, workMode, menu.getOffers().size(), findFirstValidOffer(menu));
+            }
+        } else {
+            loggedMerchantScreen = null;
+        }
+
         if (!enabled) return;
 
         handleKeyPress();
 
-        Minecraft minecraft = Minecraft.getInstance();
-        if (workMode == WorkMode.OFF || !(minecraft.screen instanceof MerchantScreen screen)) return;
+        if (workMode == WorkMode.OFF || !(minecraft.gui.screen() instanceof MerchantScreen screen)) return;
 
         if (currentTradeProcessDelay > 0) {
             currentTradeProcessDelay--;
             return;
         }
 
-        MerchantMenu menu = screen.getMenu();
+        MerchantMenu menu = (MerchantMenu) screen.getMenu();
 
         takeResult(menu);
 
@@ -230,13 +249,32 @@ public class AutoSellCore {
     }
 
     private static void handleKeyPress() {
-        if (MODE_SWITCH_KEY.consumeClick()) {
+        Minecraft minecraft = Minecraft.getInstance();
+        boolean merchantScreenOpen = minecraft.gui.screen() instanceof MerchantScreen;
+
+        boolean modeSwitchPressed = MODE_SWITCH_KEY.consumeClick();
+        boolean highlightTogglePressed = TOGGLE_HIGHLIGHTING_KEY.consumeClick();
+
+        if (merchantScreenOpen) {
+            // Vanilla only delivers key mapping clicks while no screen is open, so poll the bound keys directly
+            boolean modeSwitchDown = isKeyDown(MODE_SWITCH_KEY);
+            boolean highlightToggleDown = isKeyDown(TOGGLE_HIGHLIGHTING_KEY);
+            if (modeSwitchDown && !modeSwitchKeyWasDown) modeSwitchPressed = true;
+            if (highlightToggleDown && !highlightKeyWasDown) highlightTogglePressed = true;
+            modeSwitchKeyWasDown = modeSwitchDown;
+            highlightKeyWasDown = highlightToggleDown;
+        } else {
+            modeSwitchKeyWasDown = false;
+            highlightKeyWasDown = false;
+        }
+
+        if (modeSwitchPressed) {
             workMode = workMode.next();
             sendLocalMessage(Component.literal(Constants.MOD_NAME + ": ")
                             .append(workMode.getDisplayText()), true);
         }
 
-        if (TOGGLE_HIGHLIGHTING_KEY.consumeClick()) {
+        if (highlightTogglePressed) {
             highlightingEnabled = !highlightingEnabled;
             config.isVillagerHighlightingEnabled = highlightingEnabled;
             sendLocalMessage(Component.translatable( "autosell.villager_highlight")
@@ -247,6 +285,11 @@ public class AutoSellCore {
         }
     }
 
+    private static boolean isKeyDown(KeyMapping keyMapping) {
+        int keyCode = Services.PLATFORM.getBoundKeyCode(keyMapping);
+        return keyCode >= 0 && InputConstants.isKeyDown(keyCode);
+    }
+
     private static void takeResult(MerchantMenu menu) {
         ItemStack tradeOutputStack = menu.getSlot(TRADE_OUTPUT_SLOT).getItem();
         if (tradeOutputStack.isEmpty()) return;
@@ -254,11 +297,11 @@ public class AutoSellCore {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.gameMode == null || minecraft.player == null) return;
 
-        minecraft.gameMode.handleInventoryMouseClick(
+        minecraft.gameMode.handleContainerInput(
                 menu.containerId,
                 TRADE_OUTPUT_SLOT,
                 LEFT_MOUSE_BUTTON,
-                ClickType.QUICK_MOVE,
+                ContainerInput.QUICK_MOVE,
                 minecraft.player
         );
 
@@ -328,6 +371,7 @@ public class AutoSellCore {
 
     private static void selectOffer(MerchantMenu menu, int offerIdx) {
         menu.setSelectionHint(offerIdx);
+        menu.tryMoveItems(offerIdx);
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.getConnection() != null) {
             minecraft.getConnection().send(new ServerboundSelectTradePacket(offerIdx));
@@ -337,7 +381,11 @@ public class AutoSellCore {
     private static void sendLocalMessage(Component message, boolean actionBar) {
         LocalPlayer player = Minecraft.getInstance().player;
         if (player != null) {
-            player.displayClientMessage(message, actionBar);
+            if (actionBar) {
+                player.sendOverlayMessage(message);
+            } else {
+                player.sendSystemMessage(message);
+            }
         }
     }
 }
